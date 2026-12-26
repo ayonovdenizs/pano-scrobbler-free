@@ -1,0 +1,90 @@
+name: FOSS Android APK
+
+# Required repository secret:
+#   LOCAL_PROPERTIES - contents of local.properties, including lastfm.key and lastfm.secret.
+# Optional repository secret:
+#   ANDROID_KEYSTORE_JKS - base64-encoded Android keystore for a signed releaseGithub APK.
+# The LOCAL_PROPERTIES secret may also contain releaseGithub.alias,
+# releaseGithub.password, and releaseGithub.storePassword.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '**.kt'
+      - '**.kts'
+      - 'gradle/**'
+      - 'androidApp/**'
+      - 'composeApp/**'
+      - 'extras-*/**'
+      - 'material-color-utilities/**'
+      - 'version.txt'
+      - '.github/workflows/android-foss.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build releaseGithub APK
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          # compileSdk uses release(37) { minorApiLevel = 2 } in this project.
+          packages: 'platform-tools platforms;android-37.2 build-tools;36.0.0 build-tools;37.0.0'
+
+      - name: Prepare local.properties and optional keystore
+        shell: bash
+        env:
+          LOCAL_PROPERTIES: ${{ secrets.LOCAL_PROPERTIES }}
+          ANDROID_KEYSTORE_JKS: ${{ secrets.ANDROID_KEYSTORE_JKS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$LOCAL_PROPERTIES" ]; then
+            echo "::error::Set the LOCAL_PROPERTIES repository secret before running this workflow."
+            exit 1
+          fi
+          printf '%s\n' "$LOCAL_PROPERTIES" > local.properties
+
+          if ! grep -q '^lastfm.key=.' local.properties || ! grep -q '^lastfm.secret=.' local.properties; then
+            echo "::error::LOCAL_PROPERTIES must contain non-empty lastfm.key and lastfm.secret values."
+            exit 1
+          fi
+
+          if [ -n "$ANDROID_KEYSTORE_JKS" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_JKS" | base64 --decode > androidApp/android-keystore.jks
+            # storeFile is resolved relative to the androidApp project directory.
+            sed -i '/^releaseGithub.keystorePath=/d' local.properties
+            printf '%s\n' 'releaseGithub.keystorePath=android-keystore.jks' >> local.properties
+            echo "Android signing keystore configured."
+          else
+            echo "::warning::ANDROID_KEYSTORE_JKS is not set; the APK may be unsigned."
+          fi
+
+      - name: Build FOSS Android APK
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew androidApp:assembleReleaseGithub --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: pano-scrobbler-foss-android
+          path: androidApp/build/outputs/apk/releaseGithub/*.apk
+          if-no-files-found: error
+          retention-days: 14
